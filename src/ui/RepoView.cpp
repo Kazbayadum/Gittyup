@@ -460,6 +460,12 @@ RepoView::~RepoView() {
   // then the focus change may trigger the menu bar to query the mode
   // index from the already destroyed detail view.
   mCommits->clearFocus();
+
+  // Likewise, hide the dialogs of this view now. An active dialog
+  // changes the focus when it's hidden, and it would be hidden as
+  // it's destroyed, after the detail view.
+  for (QDialog *dialog : findChildren<QDialog *>())
+    dialog->hide();
 }
 
 void RepoView::clean(const QStringList &untracked) {
