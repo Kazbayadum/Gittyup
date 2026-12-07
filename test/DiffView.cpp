@@ -7,7 +7,9 @@
 #include "ui/DiffView/DiffView.h"
 #include "ui/DiffView/HunkWidget.h"
 
+#include <QPushButton>
 #include <QScrollBar>
+#include <QTableWidget>
 
 using namespace Test;
 using namespace QTest;
@@ -56,6 +58,8 @@ class TestDiffView : public QObject {
 private slots:
   void loadsUntilScrollbarVisible_data();
   void loadsUntilScrollbarVisible();
+  void closeWithStaleDiff();
+  void clickDiagnosticAfterRefresh();
 };
 
 void TestDiffView::loadsUntilScrollbarVisible_data() {
@@ -149,6 +153,95 @@ void TestDiffView::loadsUntilScrollbarVisible() {
 
   // It should stop once the scrollbar shows rather than load everything.
   QVERIFY(loaded.size() < kHunkCount);
+}
+
+void TestDiffView::closeWithStaleDiff() {
+  ScratchRepository repo;
+  QDir workdir = repo->workdir();
+
+  QMap<QString, QString> before{{"a.txt", "before\n"}, {"b.txt", "before\n"}};
+  QVERIFY(writeFiles(workdir, before));
+  repo->index().setStaged(before.keys(), true);
+  QVERIFY(repo->commit("initial"));
+  QVERIFY(writeFiles(workdir, {{"a.txt", "after\n"}, {"b.txt", "after\n"}}));
+
+  // Like in the application, the window has its own repository object, which
+  // goes away with it.
+  QPointer<MainWindow> window =
+      new MainWindow(git::Repository::open(workdir.path()));
+  window->show();
+  QVERIFY(qWaitForWindowExposed(window));
+
+  RepoView *repoView = window->currentView();
+  auto doubleTree = repoView->findChild<DoubleTreeWidget *>();
+  QVERIFY(doubleTree);
+  auto unstagedTree = doubleTree->findChild<TreeView *>("Unstaged");
+  QVERIFY(unstagedTree);
+
+  // The view shows the first file as soon as the diff is there. The second
+  // file goes away behind its back, so the diff is stale.
+  QAbstractItemModel *model = unstagedTree->model();
+  QTRY_COMPARE_WITH_TIMEOUT(model->rowCount(), 2, 10000);
+  QModelIndex second = model->index(1, 0);
+  QVERIFY(QFile::remove(workdir.filePath(second.data().toString())));
+
+  // Selecting the second file makes the diff view load it. It finds out that
+  // the diff is stale and schedules a refresh of the repository view.
+  unstagedTree->selectionModel()->select(second,
+                                         QItemSelectionModel::ClearAndSelect);
+
+  // The window is closed and deleted before that refresh runs.
+  window->close();
+  QCoreApplication::sendPostedEvents(window, QEvent::DeferredDelete);
+  QVERIFY(!window);
+
+  // The refresh must not run anymore: its view is gone.
+  QCoreApplication::processEvents();
+}
+
+void TestDiffView::clickDiagnosticAfterRefresh() {
+  ScratchRepository repo;
+  QDir workdir = repo->workdir();
+
+  QVERIFY(writeFiles(workdir, {{"a.cpp", "int a;\n"}}));
+  repo->index().setStaged({"a.cpp"}, true);
+  QVERIFY(repo->commit("initial"));
+
+  // Trailing whitespace is a diagnostic that is enabled by default.
+  QVERIFY(writeFiles(workdir, {{"a.cpp", "int a;\nint b; \n"}}));
+
+  MainWindow window(repo);
+  window.show();
+  QVERIFY(qWaitForWindowExposed(&window));
+
+  RepoView *repoView = window.currentView();
+  QPointer<HunkWidget> hunk;
+  QTRY_VERIFY_WITH_TIMEOUT((hunk = repoView->findChild<HunkWidget *>()), 10000);
+
+  TextEditor *editor = hunk->editor();
+  int line = 0;
+  while (line < editor->lineCount() && editor->diagnostics(line).isEmpty())
+    ++line;
+  QVERIFY(line < editor->lineCount());
+
+  // Open the popup of the diagnostic, like a click on its marker does.
+  emit editor->marginClicked(editor->positionFromLine(line),
+                             Scintilla::KeyMod::Norm, TextEditor::ErrorMargin);
+  QPointer<QTableWidget> popup =
+      qobject_cast<QTableWidget *>(QApplication::activePopupWidget());
+  QVERIFY(popup);
+  auto edit = qobject_cast<QPushButton *>(popup->cellWidget(0, 2));
+  QVERIFY(edit);
+
+  // The popup is a window of its own: it's still there after a refresh has
+  // replaced the hunk that it belongs to.
+  repoView->refresh();
+  QTRY_VERIFY_WITH_TIMEOUT(!hunk, 10000);
+  QVERIFY(popup);
+
+  // Its buttons must not use that hunk anymore.
+  edit->click();
+  popup->close();
 }
 
 TEST_MAIN(TestDiffView)

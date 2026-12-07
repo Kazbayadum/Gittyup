@@ -371,7 +371,7 @@ HunkWidget::HunkWidget(DiffView *view, const git::Diff &diff,
           bool deletion =
               (mEditor->markerGet(line) & (1 << TextEditor::Deletion));
           fix->setEnabled(status && !deletion && !diag.replacement.isNull());
-          connect(fix, &QPushButton::clicked, [this, line, diag, table] {
+          connect(fix, &QPushButton::clicked, this, [this, line, diag, table] {
             // Look up the actual line number from the margin.
             QRegularExpression re("\\s+");
             QByteArray rawMarginText = mEditor->marginText(line);
@@ -423,7 +423,7 @@ HunkWidget::HunkWidget(DiffView *view, const git::Diff &diff,
 
           // Add edit button.
           QPushButton *edit = new QPushButton(tr("Edit"));
-          connect(edit, &QPushButton::clicked, [this, line, diag] {
+          connect(edit, &QPushButton::clicked, this, [this, line, diag] {
             // Look up the actual line number from the margin.
             QRegularExpression re("\\s+");
             QByteArray rawMarginText = mEditor->marginText(line);
